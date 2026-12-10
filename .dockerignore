@@ -1,0 +1,40 @@
+# Ambientes virtuais e dependências locais
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Controle de versão e IDE
+.git/
+.github/
+.gitignore
+.vscode/
+.idea/
+.trae/
+
+# Caches Python e ferramentas
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Segredos e arquivos locais
+.env
+.env.*
+!.env.example
+*.log
+*.sqlite
+*.db
+tmp/
+
+# Docker e documentação pesada
+Dockerfile
+docker-compose*.yml
+.dockerignore
+arquivos_para_revisao.txt

@@ -121,3 +121,40 @@ class LKThinkAgent:
         if self._mcp_manager is not None:
             await self._mcp_manager.close_all()
             self._mcp_manager = None
+
+    async def execute(
+        self,
+        prompt: str,
+        *,
+        user_id: str | None = None,
+        session_id: str | None = None,
+    ) -> Any:
+        """Executa o agente de forma assíncrona (padrão v0.2.0)."""
+        if not prompt or not prompt.strip():
+            raise ValueError("O prompt não pode ser vazio.")
+
+        return await self._engine.arun(
+            input=prompt,
+            stream=False,
+            user_id=user_id,
+            session_id=session_id,
+        )
+
+    async def stream(
+        self,
+        prompt: str,
+        *,
+        user_id: str | None = None,
+        session_id: str | None = None,
+    ):
+        """Executa o agente em modo streaming assíncrono."""
+        if not prompt or not prompt.strip():
+            raise ValueError("O prompt não pode ser vazio.")
+
+        async for chunk in self._engine.arun(
+            input=prompt,
+            stream=True,
+            user_id=user_id,
+            session_id=session_id,
+        ):
+            yield chunk

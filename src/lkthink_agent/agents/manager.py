@@ -147,6 +147,10 @@ class AgentManager:
     def list_agents(self) -> tuple[AgentProtocol, ...]:
         return tuple(self._agents.values())
 
+    def list_ids(self) -> list[str]:
+        """Retorna os IDs registrados (sem aliases)."""
+        return list(self._agents.keys())
+
     async def execute(
         self,
         agent_id: str,

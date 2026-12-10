@@ -95,3 +95,35 @@ def criar_contexto_execucao(
         agent=agent,
         metadata=metadata or {},
     )
+
+@dataclass(frozen=True, slots=True)
+class ExecutionContext:
+    """Contexto de execução unificado sobre ObservabilityContext."""
+    request_id: str = field(default_factory=gerar_id)
+    tenant_id: str = "default"
+    user_id: str = "anonymous"
+    agent: AgentIdentity | None = None
+    metadata: dict = field(default_factory=dict)
+
+    def to_observability(self) -> ObservabilityContext:
+        return ObservabilityContext(
+            trace_id=self.request_id,
+            tenant_id=self.tenant_id,
+            agent=self.agent,
+            metadata={"user_id": self.user_id, **self.metadata},
+        )
+
+
+def set_context(context: ExecutionContext | ObservabilityContext) -> Token:
+    """Define o contexto atual aceitando ExecutionContext ou ObservabilityContext."""
+    obs_ctx = (
+        context.to_observability()
+        if isinstance(context, ExecutionContext)
+        else context
+    )
+    return definir_contexto(obs_ctx)
+
+
+def reset_context(token: Token) -> None:
+    """Restaura o contexto anterior."""
+    limpar_contexto(token)

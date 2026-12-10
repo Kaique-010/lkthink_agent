@@ -1,18 +1,21 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 
 
 class BaseEmbedder(ABC):
-    @abstractmethod
-    def embed(self, text: str) -> list[float]:
-        """Gera um Embedding a partir de um Texto"""
-        raise NotImplementedError("Subclasses Precisam Implementar este método.")
-    
-    @abstractmethod
-    def embed_batch(self, texts: list[str]) -> list[list[float]]:
-        """Gera embeddings para uma lista de textos"""
-        raise NotImplementedError("Subclasses Precisam Implementar este método.")
-    
+    """Contrato agnóstico para provedores de embeddings."""
+
     @property
+    @abstractmethod
     def dimensions(self) -> int:
-        """Retorna a dimensão dos embeddings"""
-        raise NotImplementedError("Subclasses Precisam Implementar este método.")
+        """Dimensão dos vetores gerados pelo modelo."""
+
+    @abstractmethod
+    async def embed(self, text: str) -> list[float]:
+        """Gera o embedding para um único texto."""
+
+    @abstractmethod
+    async def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        """Gera embeddings em lote para múltiplos textos em chamadas otimizadas."""

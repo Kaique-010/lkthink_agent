@@ -1,34 +1,47 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    image: pgvector/pgvector:pg16
     container_name: lkthink_postgres
     restart: unless-stopped
     environment:
-      POSTGRES_DB: lkthink
       POSTGRES_USER: lkthink
-      POSTGRES_PASSWORD: lkthink_dev
+      POSTGRES_PASSWORD: lkthink_password
+      POSTGRES_DB: lkthink_agents
     ports:
-      - '5442:5432'
+      - '5440:5432'
     volumes:
-      - lkthink_postgres_data:/var/lib/postgresql/data
+      - lkthink_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U lkthink -d lkthink']
+      test: ['CMD-SHELL', 'pg_isready -U lkthink -d lkthink_agents']
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 5
 
-  package-check:
+  api:
     build:
       context: .
-      dockerfile: docker/Dockerfile
-    container_name: lkthink_package_check
-    profiles:
-      - validation
+      dockerfile: Dockerfile
+    container_name: lkthink_api
+    restart: unless-stopped
+    env_file:
+      - .env
     environment:
-      DATABASE_URL: postgresql+psycopg://lkthink:lkthink_dev@postgres:5432/lkthink
+      DATABASE_URL: postgresql+asyncpg://lkthink:lkthink_password@postgres:5432/lkthink_agents
+      VECTOR_DATABASE_URL: postgresql+asyncpg://lkthink:lkthink_password@postgres:5432/lkthink_agents
+    ports:
+      - '8000:8000'
+    volumes:
+      - ./src:/app/src
+      - ./examples:/app/examples
+    command: uvicorn lkthink_agent.api.app:app --host 0.0.0.0 --port 8000 --reload
     depends_on:
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'curl', '-f', 'http://localhost:8000/v1/agents']
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
-  lkthink_postgres_data:
+  lkthink_pgdata:
