@@ -14,8 +14,8 @@ class BaseEmbedder(ABC):
 
     @abstractmethod
     async def embed(self, text: str) -> list[float]:
-        """Gera o embedding para um único texto."""
+        """Gera o embedding otimizado para consulta (query)."""
 
     @abstractmethod
     async def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
-        """Gera embeddings em lote para múltiplos textos em chamadas otimizadas."""
+        """Gera embeddings em lote otimizados para indexação (passages)."""

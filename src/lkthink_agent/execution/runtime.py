@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from contextlib import suppress
 from dataclasses import dataclass
@@ -59,10 +58,9 @@ class AgentRuntime:
     Responsabilidades:
     - Executar agentes.
     - Recuperar memórias antes da execução.
+    - Recuperar conhecimento RAG isolado por tenant antes da execução.
     - Persistir memórias sob solicitação explícita.
-    - Criar contexto de rastreamento.
-    - Registrar logs estruturados.
-    - Registrar métricas.
+    - Criar contexto de rastreamento, logs e métricas.
     - Normalizar resultados do provider.
     """
 
@@ -218,8 +216,6 @@ class AgentRuntime:
                 registros.append(registro)
                 continue
 
-            # Se o registro inteiro não couber, tenta incluir uma versão
-            # truncada do conteúdo sem ultrapassar o limite configurado.
             registro_vazio = {**registro, "content": ""}
             if len(serializar(registros + [registro_vazio])) > espaco_json:
                 break
@@ -247,13 +243,11 @@ class AgentRuntime:
 
         bloco = f"{prefixo}{serializar(registros)}{sufixo}"
 
-        # Proteção adicional para futuras alterações no formato do bloco.
         if len(bloco) > limite:
             return prompt
 
         return f"{prompt.rstrip()}\n\n{bloco}"
 
-    
     async def _recuperar_memorias(
         self,
         *,
@@ -291,7 +285,6 @@ class AgentRuntime:
         except Exception as erro:
             duracao_ms = (perf_counter() - inicio) * 1000
 
-            # Telemetria é best-effort e não pode mascarar a falha original.
             with suppress(Exception):
                 self.metrics.increment(
                     "memory.reads.failures",
@@ -318,8 +311,6 @@ class AgentRuntime:
 
         duracao_ms = (perf_counter() - inicio) * 1000
 
-        # A recuperação foi concluída. Falhas de telemetria não descartam
-        # as memórias nem transformam sucesso em falha.
         with suppress(Exception):
             self.metrics.increment("memory.reads.total", labels=labels)
             self.metrics.observe(
@@ -345,15 +336,13 @@ class AgentRuntime:
 
         return memorias
 
-
-    
     async def _recuperar_conhecimento(
         self,
         *,
         prompt: str,
         agent: AgentProtocol,
-    ) -> list[dict[str, Any]]:
-        """Recupera conhecimento respeitando o contexto de segurança."""
+    ) -> list[Any]:
+        """Recupera conhecimento respeitando o escopo de tenant."""
 
         service = self.knowledge_service
 
@@ -362,17 +351,9 @@ class AgentRuntime:
 
         contexto = obter_contexto()
 
-        # Não permitir busca sem escopo de segurança completo.
         if contexto is None or not contexto.tenant_id:
             raise ValueError(
                 "A recuperação de Knowledge exige tenant_id."
-            )
-
-        user_id = contexto.metadata.get("user_id")
-
-        if not isinstance(user_id, str) or not user_id.strip():
-            raise ValueError(
-                "A recuperação de Knowledge exige user_id."
             )
 
         agent_id = (
@@ -398,10 +379,11 @@ class AgentRuntime:
                     "tenant_id": contexto.tenant_id,
                 },
             ):
-                documentos = await asyncio.to_thread(
-                    service.search,
-                    prompt,
-                    limit=service.config.top_k,
+                top_k = getattr(service._config, "max_results", 5)
+                documentos = await service.search(
+                    query=prompt,
+                    tenant_id=contexto.tenant_id,
+                    max_results=top_k,
                 )
 
         except Exception as erro:
@@ -457,18 +439,13 @@ class AgentRuntime:
 
         return documentos
 
-
     @staticmethod
     def _montar_prompt_com_conhecimento(
         prompt: str,
-        documentos: list[dict[str, Any]],
+        documentos: list[Any],
         limite: int = 6000,
     ) -> str:
-        """Adiciona documentos recuperados como dados não confiáveis.
-
-        O limite considera o bloco completo de conhecimento, incluindo
-        instruções, JSON serializado e delimitadores.
-        """
+        """Adiciona documentos recuperados como dados não confiáveis."""
         if not documentos or limite <= 0:
             return prompt
 
@@ -496,9 +473,19 @@ class AgentRuntime:
             )
 
         for documento in documentos:
+            if isinstance(documento, dict):
+                doc_id = str(documento.get("id", ""))
+                doc_content = str(documento.get("content", ""))
+                doc_meta = documento.get("metadata") or {}
+            else:
+                doc_id = str(getattr(documento, "id", ""))
+                doc_content = str(getattr(documento, "content", ""))
+                doc_meta = getattr(documento, "metadata", None) or {}
+
             registro = {
-                "id": str(documento.get("id", "")),
-                "content": str(documento.get("content", "")),
+                "id": doc_id,
+                "source": str(doc_meta.get("source", "")),
+                "content": doc_content,
             }
 
             tentativa = registros + [registro]
@@ -514,8 +501,6 @@ class AgentRuntime:
             inicio, fim = 0, len(conteudo)
             melhor: dict[str, str] | None = None
 
-            # Busca o maior trecho que cabe após serialização JSON real,
-            # considerando caracteres escapados e conteúdo Unicode.
             while inicio <= fim:
                 meio = (inicio + fim) // 2
                 candidato = {**registro, "content": conteudo[:meio]}
@@ -607,14 +592,12 @@ class AgentRuntime:
                 )
 
                 try:
-                    # 1. Recupera memórias antes da execução.
                     memorias = await self._recuperar_memorias(
                         agent=agent,
                         user_id=user_id,
                         session_id=session_id,
                     )
 
-                    # 2. Monta o prompt enriquecido.
                     limite_contexto = (
                         getattr(
                             self.memory_service.config,
@@ -633,13 +616,11 @@ class AgentRuntime:
                         )
                     )
 
-                    # 3. Recupera conhecimento relevante (RAG).
                     documentos = await self._recuperar_conhecimento(
                         prompt=prompt,
                         agent=agent,
                     )
 
-                    # 4. Acrescenta o conhecimento ao prompt.
                     limite_conhecimento = 6000
                     prompt_execucao = self._montar_prompt_com_conhecimento(
                         prompt=prompt_execucao,
@@ -647,7 +628,6 @@ class AgentRuntime:
                         limite=limite_conhecimento,
                     )
 
-                    # 5. Executa o agente.
                     agente_iniciado = True
 
                     with self.tracer.span(
@@ -758,8 +738,6 @@ class AgentRuntime:
                         perf_counter() - inicio
                     ) * 1000
 
-                    # Uma falha na memória não significa que o agente
-                    # chegou a iniciar sua execução.
                     if agente_iniciado:
                         self.metrics.increment(
                             "agent.execution.failures",
@@ -804,11 +782,9 @@ class AgentRuntime:
                     raise
 
         finally:
-            # Restaura os ContextVars na ordem inversa da definição.
             limpar_observador(token_observador)
             limpar_contexto(token_runtime)
 
-    
     async def remember(
         self,
         agent: AgentProtocol,
@@ -819,12 +795,7 @@ class AgentRuntime:
         category: str = "general",
         metadata: dict[str, Any] | None = None,
     ) -> Any:
-        """
-        Persiste uma memória explicitamente.
-
-        O Runtime não grava automaticamente conversas ou respostas.
-        A aplicação decide quando um conteúdo deve virar memória.
-        """
+        """Persiste uma memória explicitamente."""
         service = self.memory_service
 
         if service is None:
@@ -882,8 +853,6 @@ class AgentRuntime:
 
         duracao_ms = (perf_counter() - inicio) * 1000
 
-        # A memória já foi persistida. Não induzir repetição por falha
-        # posterior de observabilidade.
         with suppress(Exception):
             self.metrics.increment("memory.writes.total", labels=labels)
             self.metrics.observe(

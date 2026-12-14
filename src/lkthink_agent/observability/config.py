@@ -26,6 +26,10 @@ def _cores_componentes() -> Mapping[str, str]:
         "llm": "bright_cyan",
         "embedding": "bright_magenta",
         "error": "red",
+       
+        "ingestion": "bright_green",
+        "reranking": "bright_yellow",
+
     })
 
 

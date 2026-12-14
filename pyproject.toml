@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lkthink-agent"
-version = "0.2.0"
+version = "0.4.0"
 description = "Modular Agent Engineering — Framework Python assíncrono para construção, execução e orquestração de agentes de IA."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -14,6 +14,7 @@ dependencies = [
     "openai>=1.30.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",
+    "httpx>=0.27.0",
 ]
 
 [project.optional-dependencies]
@@ -28,6 +29,7 @@ knowledge = [
     "psycopg[binary]>=3.1.18",
     "pgvector>=0.3.0",
     "aiohttp>=3.9.5",
+    "aiofiles>=23.2.1",
     "pypdf>=4.2.0",
 ]
 rerank = [

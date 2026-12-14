@@ -68,6 +68,14 @@ class EventName(StrEnum):
     MEMORY_WRITE_COMPLETED = "memory.write.completed"
     MEMORY_READ_FAILED = "memory.read.failed"
     MEMORY_WRITE_FAILED = "memory.write.failed"
+    
+    # Ingestão & Reranking
+    INGESTION_STARTED = "ingestion.started"
+    INGESTION_COMPLETED = "ingestion.completed"
+    INGESTION_FAILED = "ingestion.failed"
+    RAG_RERANKING_STARTED = "rag.reranking.started"
+    RAG_RERANKING_COMPLETED = "rag.reranking.completed"
+    RAG_RERANKING_FAILED = "rag.reranking.failed"
 
 
 @dataclass(slots=True)

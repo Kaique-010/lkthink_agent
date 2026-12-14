@@ -51,6 +51,8 @@ class ConsoleExporter:
         "llm": "LLM",
         "embedding": "EMBEDDING",
         "error": "ERROR",
+        "ingestion": "INGESTION",
+        "reranking": "RERANKING",
     }
 
     def __init__(

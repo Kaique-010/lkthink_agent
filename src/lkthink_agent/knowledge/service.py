@@ -4,12 +4,13 @@ from typing import Any
 from agno.knowledge.document import Document as AgnoDocument
 from agno.knowledge.reranker.base import Reranker
 
+from lkthink_agent.knowledge.chunking import criar_estrategia_chunking
 from lkthink_agent.knowledge.config import KnowledgeConfig
 from lkthink_agent.vectorstores.pgvector import PgVectorStore, SearchDocument
 
 
 class KnowledgeService:
-    """Serviço de RAG com busca híbrida e reranking nativo do Agno."""
+    """Serviço de RAG com busca híbrida e reranking nativo."""
 
     def __init__(
         self,
@@ -73,3 +74,48 @@ class KnowledgeService:
                 )
             )
         return final_docs
+    
+    async def ingest_text(
+        self, 
+        text: str,
+        source: str,
+        tenant_id: str = "default",
+        metadata: dict[str, Any] | None = None,
+        replace_source: bool = True,
+    ) -> int:
+        """Ingesta texto em chunks e os insere no vetor."""
+        strategy = criar_estrategia_chunking(self._config)
+        from agno.knowledge.document import Document as AgnoDocument
+        
+        docs = strategy.chunk(AgnoDocument(content=text, meta_data=metadata or {}), name=source)
+        chunks =[doc.content for doc in docs if doc.content.strip()]
+        
+        return await self._store.upsert(
+            chunks=chunks,
+            source=source,
+            tenant_id=tenant_id,
+            metadata=metadata,
+            replace_source=replace_source,
+        )
+
+    async def ingest_file(
+        self, 
+        file_path: str,
+        source: str,
+        tenant_id: str = "default",
+        metadata: dict[str, Any] | None = None,
+        replace_source: bool = True,
+    ) -> int:
+        """Ingesta arquivo em chunks e os insere no vetor."""
+        path = Path(file_path)
+        reader = criar_text_reader(self._config)
+        docs = await reader.async_read(path)
+        chunks = [doc.content for doc in docs if doc.content.strip()]
+        
+        return await self._store.upsert(
+            chunks=chunks,
+            source=source,
+            tenant_id=tenant_id,
+            metadata=metadata,
+            replace_source=replace_source,
+        )

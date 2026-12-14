@@ -4,11 +4,20 @@ from dataclasses import dataclass
 from typing import Any
 import hashlib
 import json
+import re
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from lkthink_agent.embeddings.base import BaseEmbedder
+
+_IDENTIFIER_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+
+
+def _validate_identifier(value: str, field_name: str) -> str:
+    if not _IDENTIFIER_RE.match(value):
+        raise ValueError(f"Identificador SQL inválido para '{field_name}': {value!r}")
+    return value
 
 
 @dataclass(slots=True)
@@ -20,7 +29,7 @@ class SearchDocument:
 
 
 class PgVectorStore:
-    """Repositório vetorial PostgreSQL/pgvector com bulk upsert e busca híbrida."""
+    """Repositório vetorial PostgreSQL/pgvector com bulk upsert atômico e busca híbrida."""
 
     def __init__(
         self,
@@ -28,11 +37,17 @@ class PgVectorStore:
         embedder: BaseEmbedder,
         table_name: str = "lk_knowledge_chunks",
         fts_language: str = "portuguese",
+        engine: AsyncEngine | None = None,
+        **engine_kwargs: Any,
     ) -> None:
-        self._engine: AsyncEngine = create_async_engine(db_url, pool_pre_ping=True)
+        self._table_name = _validate_identifier(table_name, "table_name")
+        self._fts_language = _validate_identifier(fts_language, "fts_language")
+        self._engine: AsyncEngine = engine or create_async_engine(
+            db_url,
+            pool_pre_ping=True,
+            **engine_kwargs,
+        )
         self._embedder = embedder
-        self._table_name = table_name
-        self._fts_language = fts_language
 
     async def initialize(self) -> None:
         dim = self._embedder.dimensions
@@ -54,6 +69,10 @@ class PgVectorStore:
                 ON {self._table_name} (tenant_id);
             """,
             f"""
+            CREATE INDEX IF NOT EXISTS idx_{self._table_name}_tenant_source
+                ON {self._table_name} (tenant_id, source);
+            """,
+            f"""
             CREATE INDEX IF NOT EXISTS idx_{self._table_name}_fts
                 ON {self._table_name} USING GIN (to_tsvector('{self._fts_language}', content));
             """,
@@ -62,12 +81,22 @@ class PgVectorStore:
             for stmt in statements:
                 await conn.execute(text(stmt))
 
+    async def delete_by_source(self, source: str, tenant_id: str = "default") -> int:
+        stmt = text(f"""
+            DELETE FROM {self._table_name}
+            WHERE tenant_id = :tenant_id AND source = :source
+        """)
+        async with self._engine.begin() as conn:
+            result = await conn.execute(stmt, {"tenant_id": tenant_id, "source": source})
+            return int(result.rowcount or 0)
+
     async def upsert_chunks(
         self,
         chunks: list[str],
         source: str,
         tenant_id: str = "default",
         metadata: dict[str, Any] | None = None,
+        replace_source: bool = True,
     ) -> int:
         if not chunks:
             return 0
@@ -89,7 +118,11 @@ class PgVectorStore:
                 }
             )
 
-        stmt = text(f"""
+        delete_stmt = text(f"""
+            DELETE FROM {self._table_name}
+            WHERE tenant_id = :tenant_id AND source = :source
+        """)
+        insert_stmt = text(f"""
             INSERT INTO {self._table_name} (id, tenant_id, source, content, metadata, embedding, updated_at)
             VALUES (:id, :tenant_id, :source, :content, CAST(:metadata AS jsonb), CAST(:embedding AS vector), NOW())
             ON CONFLICT (id) DO UPDATE SET
@@ -100,7 +133,9 @@ class PgVectorStore:
         """)
 
         async with self._engine.begin() as conn:
-            await conn.execute(stmt, rows)
+            if replace_source:
+                await conn.execute(delete_stmt, {"tenant_id": tenant_id, "source": source})
+            await conn.execute(insert_stmt, rows)
 
         return len(rows)
 
@@ -126,7 +161,7 @@ class PgVectorStore:
                         (1 - (embedding <=> CAST(:vec AS vector))) AS vec_score,
                         ts_rank_cd(
                             to_tsvector('{self._fts_language}', content),
-                            plainto_tsquery('{self._fts_language}', :query)
+                            websearch_to_tsquery('{self._fts_language}', :query)
                         ) AS lex_score
                     FROM {self._table_name}
                     WHERE tenant_id = :tenant_id

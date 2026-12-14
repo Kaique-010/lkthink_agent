@@ -4,6 +4,8 @@ from __future__ import annotations
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from uuid import uuid4
+from contextlib import contextmanager
+from collections.abc import Iterator
 
 
 def gerar_id() -> str:
@@ -127,3 +129,15 @@ def set_context(context: ExecutionContext | ObservabilityContext) -> Token:
 def reset_context(token: Token) -> None:
     """Restaura o contexto anterior."""
     limpar_contexto(token)
+
+
+@contextmanager
+def contexto_observabilidade(
+    context: ExecutionContext | ObservabilityContext,
+) -> Iterator[ObservabilityContext]:
+    """Gerenciador de contexto (with) que define e restaura o contexto automaticamente."""
+    token = set_context(context)
+    try:
+        yield obter_contexto()  # type: ignore[misc]
+    finally:
+        reset_context(token)

@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 import aiohttp
 
 from lkthink_agent.embeddings.base import BaseEmbedder
 
 
 class JinaEmbedder(BaseEmbedder):
-    """Implementação assíncrona do Jina Embeddings com suporte nativo a batch."""
+    """Implementação assíncrona do Jina Embeddings com suporte nativo a batch e task assimétrica."""
 
     API_URL = "https://api.jina.ai/v1/embeddings"
 
@@ -16,7 +17,8 @@ class JinaEmbedder(BaseEmbedder):
         api_key: str,
         model: str = "jina-embeddings-v3",
         dimensions: int = 1024,
-        task: str = "retrieval.passage",
+        passage_task: str = "retrieval.passage",
+        query_task: str = "retrieval.query",
         batch_size: int = 64,
         timeout_seconds: float = 30.0,
     ) -> None:
@@ -25,7 +27,8 @@ class JinaEmbedder(BaseEmbedder):
         self._api_key = api_key
         self._model = model
         self._dimensions = dimensions
-        self._task = task
+        self._passage_task = passage_task
+        self._query_task = query_task
         self._batch_size = batch_size
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
 
@@ -34,10 +37,13 @@ class JinaEmbedder(BaseEmbedder):
         return self._dimensions
 
     async def embed(self, text: str) -> list[float]:
-        vectors = await self.embed_batch([text])
+        vectors = await self._request_embeddings([text], task=self._query_task)
         return vectors[0]
 
     async def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        return await self._request_embeddings(texts, task=self._passage_task)
+
+    async def _request_embeddings(self, texts: Sequence[str], *, task: str) -> list[list[float]]:
         if not texts:
             return []
 
@@ -50,20 +56,20 @@ class JinaEmbedder(BaseEmbedder):
         async with aiohttp.ClientSession(timeout=self._timeout) as session:
             for start in range(0, len(texts), self._batch_size):
                 chunk = list(texts[start : start + self._batch_size])
-                payload = {
+                payload: dict[str, Any] = {
                     "model": self._model,
                     "input": chunk,
                     "dimensions": self._dimensions,
-                    "task": self._task,
+                    "task": task,
                 }
                 async with session.post(self.API_URL, json=payload, headers=headers) as resp:
                     resp.raise_for_status()
                     data = await resp.json()
 
-                # Garante a ordem original mesmo se a API responder fora de ordem
                 ordered = sorted(data["data"], key=lambda item: item["index"])
                 results.extend(item["embedding"] for item in ordered)
 
         return results
+
 
 JinaEmbeddingProvider = JinaEmbedder
