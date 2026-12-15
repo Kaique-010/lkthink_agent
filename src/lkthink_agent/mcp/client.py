@@ -6,7 +6,10 @@ from mcp.client.stdio import (
     StdioServerParameters,
     stdio_client,
 )
-from mcp.client.streamable_http import streamablehttp_client
+try:
+    from mcp.client.streamable_http import streamable_http_client as streamablehttp_client
+except ImportError:
+    from mcp.client.streamable_http import streamablehttp_client
 
 from lkthink_agent.mcp.config import MCPServerConfig
 from lkthink_agent.mcp.models import MCPTool

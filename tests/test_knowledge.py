@@ -1,314 +1,192 @@
+from __future__ import annotations
 
-from contextlib import contextmanager
-from types import SimpleNamespace
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from agno.knowledge.document import Document as AgnoDocument
 
+from lkthink_agent.knowledge.config import KnowledgeConfig
 from lkthink_agent.knowledge.service import KnowledgeService
-from lkthink_agent.observability.context import (
-    AgentIdentity,
-    criar_contexto_execucao,
-    definir_contexto,
-    limpar_contexto,
-)
-
-
-class FakeEmbeddingProvider:
-    def __init__(self, config):
-        self.config = config
-        self.client = object()
+from lkthink_agent.vectorstores.pgvector import SearchDocument
 
 
 class FakeVectorStore:
-    def __init__(self, config, embedder):
-        self.config = config
-        self.embedder = embedder
-        self.client = object()
-        self.criado = False
-        self.count_args = None
-
-    def create(self):
-        self.criado = True
-
-    def count(self, *, filters, user_id=None):
-        self.count_args = {
-            "filters": filters,
-            "user_id": user_id,
-        }
-        return 7
-
-
-class FakeKnowledge:
-    def __init__(self, **kwargs):
-        self.config = kwargs
-        self.insert_args = None
-        self.search_args = None
-
-    def insert(self, **kwargs):
-        self.insert_args = kwargs
-
-    def search(self, **kwargs):
-        self.search_args = kwargs
-
-        return [
-            SimpleNamespace(
-                id="documento-001",
-                content="Conteúdo de teste.",
-                meta_data={
-                    "tenant_id": "empresa-001",
-                    "agent_id": "agente-001",
-                },
-            )
+    def __init__(self) -> None:
+        self.upsert_calls: list[dict[str, Any]] = []
+        self.search_calls: list[dict[str, Any]] = []
+        self.resultados_busca: list[SearchDocument] = [
+            SearchDocument(
+                id="doc-001",
+                content="Composição COMP-MT-041 cruzeta polimérica 2400 mm.",
+                metadata={"tenant_id": "energisa-ms", "source": "ndu-001.md"},
+                score=0.78,
+            ),
+            SearchDocument(
+                id="doc-002",
+                content="Composição COMP-MT-028 estrutura tangente CE1.",
+                metadata={"tenant_id": "energisa-ms", "source": "ndu-001.md"},
+                score=0.85,
+            ),
         ]
 
+    async def upsert_chunks(
+        self,
+        *,
+        chunks: list[str],
+        source: str,
+        tenant_id: str = "default",
+        metadata: dict[str, Any] | None = None,
+        replace_source: bool = True,
+    ) -> int:
+        self.upsert_calls.append(
+            {
+                "chunks": chunks,
+                "source": source,
+                "tenant_id": tenant_id,
+                "metadata": dict(metadata or {}),
+                "replace_source": replace_source,
+            }
+        )
+        return len(chunks)
 
-class FakePostgresDb:
-    def __init__(self, **kwargs):
-        self.config = kwargs
+    upsert = upsert_chunks
 
-
-@contextmanager
-def contexto_runtime(
-    *,
-    tenant_id="empresa-001",
-    agent_id="agente-001",
-    user_id="usuario-001",
-):
-    identidade = AgentIdentity(
-        id=agent_id,
-        slug=agent_id,
-        name="Agente de teste",
-        label="Teste",
-        color="blue",
-    )
-
-    contexto = criar_contexto_execucao(
-        tenant_id=tenant_id,
-        agent=identidade,
-        metadata={"user_id": user_id},
-    )
-
-    token = definir_contexto(contexto)
-
-    try:
-        yield contexto
-    finally:
-        limpar_contexto(token)
+    async def search(
+        self,
+        *,
+        query: str,
+        limit: int = 15,
+        tenant_id: str = "default",
+        hybrid: bool = True,
+        vector_weight: float = 0.7,
+    ) -> list[SearchDocument]:
+        self.search_calls.append(
+            {
+                "query": query,
+                "limit": limit,
+                "tenant_id": tenant_id,
+                "hybrid": hybrid,
+                "vector_weight": vector_weight,
+            }
+        )
+        return list(self.resultados_busca[:limit])
 
 
 @pytest.fixture
-def knowledge_service(monkeypatch):
-    import lkthink_agent.knowledge.service as service_module
+def fake_store() -> FakeVectorStore:
+    return FakeVectorStore()
 
-    monkeypatch.setattr(
-        service_module,
-        "JinaEmbeddingProvider",
-        FakeEmbeddingProvider,
+
+@pytest.mark.asyncio
+async def test_search_sem_reranker_respeita_tenant_e_max_results(
+    fake_store: FakeVectorStore,
+) -> None:
+    config = KnowledgeConfig(max_results=1, enable_reranking=False)
+    service = KnowledgeService(vector_store=fake_store, config=config)
+
+    resultados = await service.search(query="cruzeta polimérica", tenant_id="energisa-ms")
+
+    assert len(resultados) == 1
+    assert resultados[0].id == "doc-001"
+    assert fake_store.search_calls[-1]["tenant_id"] == "energisa-ms"
+    assert fake_store.search_calls[-1]["limit"] == 1
+
+
+@pytest.mark.asyncio
+async def test_search_com_reranker_amplia_pool_e_reordena(
+    fake_store: FakeVectorStore,
+) -> None:
+    reranker = MagicMock()
+    reranker.search_limit.return_value = 6
+    reranker.arerank = AsyncMock(
+        return_value=[
+            AgnoDocument(
+                id="doc-002",
+                content="Composição COMP-MT-028 estrutura tangente CE1.",
+                meta_data={"tenant_id": "energisa-ms", "_vector_score": 0.85},
+                reranking_score=0.96,
+            ),
+            AgnoDocument(
+                id="doc-001",
+                content="Composição COMP-MT-041 cruzeta polimérica 2400 mm.",
+                meta_data={"tenant_id": "energisa-ms", "_vector_score": 0.78},
+                reranking_score=0.62,
+            ),
+        ]
     )
 
-    monkeypatch.setattr(
-        service_module,
-        "PgVectorStore",
-        FakeVectorStore,
+    config = KnowledgeConfig(max_results=2, enable_reranking=True)
+    service = KnowledgeService(vector_store=fake_store, config=config, reranker=reranker)
+
+    resultados = await service.search(query="estrutura tangente", tenant_id="energisa-ms")
+
+    reranker.search_limit.assert_called_once_with(2)
+    assert fake_store.search_calls[-1]["limit"] == 6
+    assert [r.id for r in resultados] == ["doc-002", "doc-001"]
+    assert resultados[0].score == pytest.approx(0.96)
+
+
+@pytest.mark.asyncio
+async def test_search_retorna_vazio_sem_chamar_reranker_quando_store_vazio(
+    fake_store: FakeVectorStore,
+) -> None:
+    fake_store.resultados_busca = []
+    reranker = MagicMock()
+    reranker.search_limit.return_value = 6
+    reranker.arerank = AsyncMock()
+
+    config = KnowledgeConfig(max_results=2, enable_reranking=True)
+    service = KnowledgeService(vector_store=fake_store, config=config, reranker=reranker)
+
+    resultados = await service.search(query="inexistente", tenant_id="energisa-mt")
+
+    assert resultados == []
+    reranker.arerank.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ingest_text_divide_em_chunks_e_envia_tenant_e_metadados(
+    fake_store: FakeVectorStore,
+) -> None:
+    service = KnowledgeService(vector_store=fake_store)
+
+    qtd = await service.ingest_text(
+        text="Parágrafo 1 sobre poste duplo T.\n\nParágrafo 2 sobre aterramento.",
+        source="ndu-001.md",
+        tenant_id="energisa-ms",
+        metadata={"norma": "NDU-001"},
+        replace_source=True,
     )
 
-    monkeypatch.setattr(
-        service_module,
-        "PostgresDb",
-        FakePostgresDb,
+    assert qtd >= 1
+    chamada = fake_store.upsert_calls[-1]
+    assert chamada["source"] == "ndu-001.md"
+    assert chamada["tenant_id"] == "energisa-ms"
+    assert chamada["metadata"]["norma"] == "NDU-001"
+    assert chamada["replace_source"] is True
+
+
+@pytest.mark.asyncio
+async def test_ingest_file_le_arquivo_e_persiste_chunks(
+    fake_store: FakeVectorStore,
+    tmp_path: Path,
+) -> None:
+    arquivo = tmp_path / "composicao.md"
+    arquivo.write_text("# COMP-MT-041\nCruzeta polimérica 2400 mm.", encoding="utf-8")
+
+    service = KnowledgeService(vector_store=fake_store)
+
+    qtd = await service.ingest_file(
+        file_path=str(arquivo),
+        source="composicao.md",
+        tenant_id="energisa-mt",
+        metadata={"origem": "arquivo"},
     )
 
-    monkeypatch.setattr(
-        service_module,
-        "Knowledge",
-        FakeKnowledge,
-    )
-
-    monkeypatch.setattr(
-        service_module,
-        "criar_text_reader",
-        lambda config: "fake-reader",
-    )
-
-    config = SimpleNamespace(
-        database_url="postgresql+psycopg://test:test@localhost/test",
-        jina_api_key="fake-key",
-        embedding_model="jina-embeddings-v3",
-        embedding_dimensions=1024,
-        chunk_size=900,
-        chunk_overlap=100,
-        top_k=5,
-        schema="public",
-        vector_table="test_vectors",
-        knowledge_table="test_knowledge",
-        distance="cosine",
-    )
-
-    return KnowledgeService(config)
-
-
-def test_adiciona_texto_com_escopo_do_runtime(knowledge_service):
-    with contexto_runtime():
-        knowledge_service.add_text(
-            "Documentação interna.",
-        )
-
-    argumentos = knowledge_service.knowledge.insert_args
-
-    assert argumentos["text_content"] == "Documentação interna."
-    assert argumentos["metadata"]["tenant_id"] == "empresa-001"
-    assert argumentos["metadata"]["agent_id"] == "agente-001"
-    assert argumentos["user_id"] == "usuario-001"
-
-
-def test_preserva_metadados_personalizados(knowledge_service):
-    with contexto_runtime():
-        knowledge_service.add_text(
-            "Documento de teste.",
-            metadata={
-                "origem": "manual",
-                "categoria": "financeiro",
-            },
-        )
-
-    metadata = knowledge_service.knowledge.insert_args["metadata"]
-
-    assert metadata["origem"] == "manual"
-    assert metadata["categoria"] == "financeiro"
-    assert metadata["tenant_id"] == "empresa-001"
-    assert metadata["agent_id"] == "agente-001"
-
-
-def test_nao_permite_sobrescrever_tenant_e_agente(knowledge_service):
-    with contexto_runtime():
-        knowledge_service.add_text(
-            "Documento de teste.",
-            metadata={
-                "tenant_id": "outra-empresa",
-                "agent_id": "outro-agente",
-            },
-        )
-
-    metadata = knowledge_service.knowledge.insert_args["metadata"]
-
-    assert metadata["tenant_id"] == "empresa-001"
-    assert metadata["agent_id"] == "agente-001"
-
-
-def test_busca_com_filtros_de_isolamento(knowledge_service):
-    with contexto_runtime():
-        documentos = knowledge_service.search(
-            "Como funciona o sistema?",
-        )
-
-    argumentos = knowledge_service.knowledge.search_args
-
-    assert argumentos["filters"] == {
-        "tenant_id": "empresa-001",
-        "agent_id": "agente-001",
-    }
-
-    assert argumentos["user_id"] == "usuario-001"
-    assert argumentos["max_results"] == 5
-
-    assert len(documentos) == 1
-    assert documentos[0]["id"] == "documento-001"
-
-
-def test_contagem_respeita_escopo(knowledge_service):
-    with contexto_runtime():
-        total = knowledge_service.count()
-
-    assert total == 7
-
-    assert knowledge_service.vector_store.count_args == {
-        "filters": {
-            "tenant_id": "empresa-001",
-            "agent_id": "agente-001",
-        },
-        "user_id": "usuario-001",
-    }
-
-
-def test_herda_contexto_sem_user_id(knowledge_service):
-    with contexto_runtime(user_id=None):
-        knowledge_service.add_text("Documento compartilhado.")
-
-    argumentos = knowledge_service.knowledge.insert_args
-
-    assert argumentos["user_id"] is None
-    assert argumentos["metadata"]["tenant_id"] == "empresa-001"
-    assert argumentos["metadata"]["agent_id"] == "agente-001"
-
-
-def test_permite_escopo_explicito_fora_do_runtime(knowledge_service):
-    knowledge_service.add_text(
-        "Documento externo.",
-        tenant_id="empresa-002",
-        agent_id="agente-002",
-        user_id="usuario-002",
-    )
-
-    argumentos = knowledge_service.knowledge.insert_args
-
-    assert argumentos["metadata"]["tenant_id"] == "empresa-002"
-    assert argumentos["metadata"]["agent_id"] == "agente-002"
-    assert argumentos["user_id"] == "usuario-002"
-
-
-def test_rejeita_operacao_sem_escopo(knowledge_service):
-    with pytest.raises(ValueError, match="tenant_id"):
-        knowledge_service.add_text("Documento sem escopo.")
-
-
-def test_rejeita_tenant_diferente_do_runtime(knowledge_service):
-    with contexto_runtime(), pytest.raises(ValueError, match="diverge"):
-        knowledge_service.search(
-            "Consulta.",
-            tenant_id="outra-empresa",
-        )
-
-
-def test_rejeita_agente_diferente_do_runtime(knowledge_service):
-    with contexto_runtime(), pytest.raises(ValueError, match="diverge"):
-        knowledge_service.search(
-            "Consulta.",
-            agent_id="outro-agente",
-        )
-
-
-def test_rejeita_usuario_diferente_do_runtime(knowledge_service):
-    with contexto_runtime(), pytest.raises(ValueError, match="diverge"):
-        knowledge_service.search(
-            "Consulta.",
-            user_id="outro-usuario",
-        )
-
-
-def test_rejeita_texto_vazio(knowledge_service):
-    with contexto_runtime(), pytest.raises(
-        ValueError,
-        match="conteúdo não pode ser vazio",
-    ):
-        knowledge_service.add_text("   ")
-
-
-def test_rejeita_consulta_vazia(knowledge_service):
-    with contexto_runtime(), pytest.raises(
-        ValueError,
-        match="consulta não pode ser vazia",
-    ):
-        knowledge_service.search("   ")
-
-
-def test_rejeita_limite_invalido(knowledge_service):
-    with contexto_runtime(), pytest.raises(ValueError, match="maior que zero"):
-        knowledge_service.search("Consulta.", limit=0)
-
-
-def test_inicializa_armazenamento_apenas_uma_vez(knowledge_service):
-    knowledge_service.initialize()
-    knowledge_service.initialize()
-
-    assert knowledge_service.vector_store.criado is True
-    assert knowledge_service._initialized is True
+    assert qtd >= 1
+    chamada = fake_store.upsert_calls[-1]
+    assert chamada["source"] == "composicao.md"
+    assert chamada["tenant_id"] == "energisa-mt"
+    assert chamada["metadata"]["origem"] == "arquivo"

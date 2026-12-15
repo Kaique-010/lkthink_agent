@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import os
 import time
 from typing import Any
@@ -96,6 +97,53 @@ def _normalizar_para_agno_doc(item: Any) -> Document:
     )
 
 
+def _filtrar_por_metadados(
+    docs: list[Document],
+    filtros_extras: dict[str, Any] | None,
+) -> list[Document]:
+    if not filtros_extras:
+        return docs
+    return [
+        doc
+        for doc in docs
+        if all((doc.meta_data or {}).get(k) == v for k, v in filtros_extras.items())
+    ]
+
+
+async def _chamar_busca_compat(
+    alvo_search: Any,
+    *,
+    consulta: str,
+    num_candidatos: int,
+    tenant_id: str,
+    filtros_extras: dict[str, Any] | None,
+) -> list[Document]:
+    sig = inspect.signature(alvo_search)
+    params = sig.parameters
+    aceita_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+    kwargs: dict[str, Any] = {
+        "query": consulta,
+        "limit": num_candidatos,
+    }
+    if "tenant_id" in params or aceita_var_kw:
+        kwargs["tenant_id"] = tenant_id
+    if "hybrid" in params:
+        kwargs["hybrid"] = True
+
+    suporta_metadata_filter = "metadata_filter" in params or aceita_var_kw
+    if suporta_metadata_filter and filtros_extras is not None:
+        kwargs["metadata_filter"] = filtros_extras
+
+    brutos = await alvo_search(**kwargs)
+    docs = [_normalizar_para_agno_doc(d) for d in brutos]
+
+    if not suporta_metadata_filter and filtros_extras:
+        docs = _filtrar_por_metadados(docs, filtros_extras)
+
+    return docs
+
+
 async def buscar_com_rastreio(
     knowledge: Any,
     *,
@@ -125,21 +173,21 @@ async def buscar_com_rastreio(
     try:
         store = getattr(knowledge, "_store", None)
         if store is not None and hasattr(store, "search"):
-            brutos = await store.search(
-                query=consulta,
-                limit=num_candidatos,
+            candidatos = await _chamar_busca_compat(
+                store.search,
+                consulta=consulta,
+                num_candidatos=num_candidatos,
                 tenant_id=tenant_id,
-                metadata_filter=filtros_extras,
+                filtros_extras=filtros_extras,
             )
-            candidatos = [_normalizar_para_agno_doc(d) for d in brutos]
         elif hasattr(knowledge, "search") and hasattr(knowledge, "upsert_chunks"):
-            brutos = await knowledge.search(
-                query=consulta,
-                limit=num_candidatos,
+            candidatos = await _chamar_busca_compat(
+                knowledge.search,
+                consulta=consulta,
+                num_candidatos=num_candidatos,
                 tenant_id=tenant_id,
-                metadata_filter=filtros_extras,
+                filtros_extras=filtros_extras,
             )
-            candidatos = [_normalizar_para_agno_doc(d) for d in brutos]
         else:
             vector_db = getattr(knowledge, "vector_db", None)
             if vector_db is not None and hasattr(vector_db, "async_search"):

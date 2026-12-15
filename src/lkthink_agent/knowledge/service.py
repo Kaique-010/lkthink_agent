@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+
 from agno.knowledge.document import Document as AgnoDocument
 from agno.knowledge.reranker.base import Reranker
 
 from lkthink_agent.knowledge.chunking import criar_estrategia_chunking
 from lkthink_agent.knowledge.config import KnowledgeConfig
+from lkthink_agent.knowledge.reader import criar_text_reader
 from lkthink_agent.vectorstores.pgvector import PgVectorStore, SearchDocument
 
 
@@ -30,7 +33,6 @@ class KnowledgeService:
     ) -> list[SearchDocument]:
         top_k = max_results or self._config.max_results
 
-        # Amplia o pool de candidatos conforme recomendação oficial do Agno
         if self._reranker and self._config.enable_reranking:
             pool_limit = self._reranker.search_limit(top_k)
         else:
@@ -47,7 +49,6 @@ class KnowledgeService:
         if not candidates or not self._reranker or not self._config.enable_reranking:
             return candidates[:top_k]
 
-        # Converte para Document do Agno e executa arerank() sem bloquear o event loop
         agno_docs = [
             AgnoDocument(
                 id=doc.id,
@@ -74,9 +75,9 @@ class KnowledgeService:
                 )
             )
         return final_docs
-    
+
     async def ingest_text(
-        self, 
+        self,
         text: str,
         source: str,
         tenant_id: str = "default",
@@ -85,12 +86,12 @@ class KnowledgeService:
     ) -> int:
         """Ingesta texto em chunks e os insere no vetor."""
         strategy = criar_estrategia_chunking(self._config)
-        from agno.knowledge.document import Document as AgnoDocument
-        
-        docs = strategy.chunk(AgnoDocument(content=text, meta_data=metadata or {}), name=source)
-        chunks =[doc.content for doc in docs if doc.content.strip()]
-        
-        return await self._store.upsert(
+        docs = strategy.chunk(
+            AgnoDocument(name=source, content=text, meta_data=metadata or {})
+        )
+        chunks = [doc.content for doc in docs if doc.content.strip()]
+
+        return await self._store.upsert_chunks(
             chunks=chunks,
             source=source,
             tenant_id=tenant_id,
@@ -99,7 +100,7 @@ class KnowledgeService:
         )
 
     async def ingest_file(
-        self, 
+        self,
         file_path: str,
         source: str,
         tenant_id: str = "default",
@@ -111,8 +112,8 @@ class KnowledgeService:
         reader = criar_text_reader(self._config)
         docs = await reader.async_read(path)
         chunks = [doc.content for doc in docs if doc.content.strip()]
-        
-        return await self._store.upsert(
+
+        return await self._store.upsert_chunks(
             chunks=chunks,
             source=source,
             tenant_id=tenant_id,

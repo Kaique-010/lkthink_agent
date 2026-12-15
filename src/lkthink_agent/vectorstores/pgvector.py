@@ -50,9 +50,8 @@ class PgVectorStore:
         self._embedder = embedder
 
     async def initialize(self) -> None:
-        dim = self._embedder.dimensions
-        statements = [
-            "CREATE EXTENSION IF NOT EXISTS vector;",
+        ddls = [
+            "CREATE EXTENSION IF NOT EXISTS vector",
             f"""
             CREATE TABLE IF NOT EXISTS {self._table_name} (
                 id TEXT PRIMARY KEY,
@@ -60,26 +59,16 @@ class PgVectorStore:
                 source TEXT NOT NULL,
                 content TEXT NOT NULL,
                 metadata JSONB NOT NULL DEFAULT '{{}}'::jsonb,
-                embedding vector({dim}) NOT NULL,
+                embedding vector({self._embedder.dimensions}) NOT NULL,
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            );
+            )
             """,
-            f"""
-            CREATE INDEX IF NOT EXISTS idx_{self._table_name}_tenant
-                ON {self._table_name} (tenant_id);
-            """,
-            f"""
-            CREATE INDEX IF NOT EXISTS idx_{self._table_name}_tenant_source
-                ON {self._table_name} (tenant_id, source);
-            """,
-            f"""
-            CREATE INDEX IF NOT EXISTS idx_{self._table_name}_fts
-                ON {self._table_name} USING GIN (to_tsvector('{self._fts_language}', content));
-            """,
+            f"CREATE INDEX IF NOT EXISTS idx_{self._table_name}_tenant ON {self._table_name} (tenant_id)",
+            f"CREATE INDEX IF NOT EXISTS idx_{self._table_name}_fts ON {self._table_name} USING GIN (to_tsvector('{self._fts_language}', content))",
         ]
         async with self._engine.begin() as conn:
-            for stmt in statements:
-                await conn.execute(text(stmt))
+            for ddl in ddls:
+                await conn.execute(text(ddl))
 
     async def delete_by_source(self, source: str, tenant_id: str = "default") -> int:
         stmt = text(f"""

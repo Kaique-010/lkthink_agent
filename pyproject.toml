@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lkthink-agent"
-version = "0.4.0"
+version = "0.4.1"
 description = "Modular Agent Engineering — Framework Python assíncrono para construção, execução e orquestração de agentes de IA."
 readme = "README.md"
 requires-python = ">=3.12"
